@@ -1,8 +1,8 @@
 # AeroForge Part 1 Agent Design Specification
 
-**Contributor:** Wali, AI Agents and Ontology  
-**Status:** Draft for team review; enterprise design, not deployed  
-**Date:** 2026-11-11  
+**Contributor:** Wali, AI Agents and Ontology
+**Status:** Draft for team review; enterprise design, not deployed
+**Date:** 2026-12-02
 **Companion:** [Umar's ML specification](AeroForge_ML_Spec.md)
 
 ## Purpose and architecture
@@ -11,7 +11,44 @@ Provide four agents that answer operational and finance questions using authoriz
 
 The Supervisor delegates to Maintenance Advisor, Variance Analyst, and Supply & Cost. Agents consume Umar's approved risk scores, anomaly outputs, energy forecasts and variance calculations. They do not train these models. Critical alarms retain a separate deterministic streaming path; LLM latency must not gate the under-60-second alert requirement.
 
-The pilot uses commercial Wichita, Oklahoma City and approved Querétaro data, with plant-scoped access and headroom for twelve plants. Tool names below are proposed contracts because the Data Pack and final schemas are pending. TALON and Mexico payroll/HR are excluded from the shared deployment, including prompts, documents, memory and traces. Future restricted agents require separately approved accounts, regions, models, identities and stores. These technical proposals do not establish legal compliance.
+The pilot uses commercial Wichita, Oklahoma City and approved Querétaro data, with plant-scoped access and headroom for twelve plants. The input contracts below now use the supplied DATA_DICTIONARY.md, CSV headers, Glue SCHEMAS and three SOP files. Enterprise-only adapters and fields are explicitly distinguished from the supplied sandbox outputs. TALON and Mexico payroll/HR are excluded from the shared deployment, including prompts, documents, memory and traces. Future restricted agents require separately approved accounts, regions, models, identities and stores. These technical proposals do not establish legal compliance.
+
+## Data Pack contracts and SOP grounding
+
+The supplied history has **24 machines, 207,955 delivered telemetry rows and 207,360 distinct event_id values**, at five-minute intervals for September 2026. These sample counts do not replace the enterprise design of 2,400 machines, approximately 480 events/second average and 20,000/second burst. Local measured mean serialized UTF-8 event size is **487.984 bytes excluding newline** (p95 497 bytes), not the previous 1 KB planning input. This is the historical file payload, not a measurement of live simulator traffic or billable transport overhead. Evidence and reproducible audit: `labs/wali/evidence/local-data-audit.json` and `labs/wali/code/scripts/audit_datapack.py`.
+
+| Agent tool | Actual inputs and source fields | Derived outputs and constraints |
+|---|---|---|
+| `get_machine_health(machine_id, as_of)` | `raw/iot_telemetry/`: `event_id`, `machine_id`, `plant_id`, `event_ts`, `ingest_ts`, `status`, `alarm_code`, `temp_unit`, `metrics.vibration_mm_s`, `metrics.temperature`, `metrics.pressure_bar`, `gateway.gateway_id`, `gateway.firmware` | Normalize temperature before thresholds; use `fact_machine_health_hourly.event_hour`, `avg_vibration`, `max_vibration`, `avg_temperature_c`, `min_pressure_bar`, `alarm_count`. Enterprise DynamoDB serving is a design extension, not in the supplied kit. |
+| `get_risk_scores(machine_id, as_of)` | `ml_features.event_hour`, `vib_avg_24h`, `vib_max_24h`, `vib_trend`, `temp_avg_24h`, `temp_trend`, `press_min_24h`, `press_trend`, `alarm_count_24h`, `run_ratio_24h`; `label_failure_48h` is training-only | `ml_predictions.risk_score`, `model_version`, `alert_threshold`; no model confidence or calibrated probability is assumed. Label is a CM order opening in (hour, hour + 48h], using CMMS `wo_type`, `opened_ts`, `machine_id`. Do not pass future label, `closed_ts` or technician outcome notes as features. |
+| `get_finance_variance(plant_id, fiscal_period, gl_account)` | `raw/erp/gl_actuals/`: `(journal_id,line_no)`, `posting_date`, `company_code`, `cost_center`, `gl_account`, `amount_local`, `currency`, `source_system`, `reference`; budget `budget_amount_usd`, `budget_version` | `agg_plant_pnl_monthly.actual_usd`, `budget_usd`, `variance_usd`, `variance_pct`; join on fiscal period/plant/account after separately aggregating each fact. July-September = FY27-P01..P03. Preserve journal line, source reference and budget version in the enterprise lineage layer: the supplied gold schema drops them. |
+| `get_variance_drivers(plant_id, fiscal_period)` | MES `work_order_id`, `machine_id`, `part_number`, `qty_completed`, `qty_good`, `qty_scrap`; CMMS `mwo_id`, `failure_mode`, `downtime_hours`, `labor_hours`, `labor_rate_local`, `parts_cost_local`, `currency` | `fact_production.scrap_cost_usd`; `fact_maintenance.total_cost_usd`, `labor_cost_usd`, `parts_cost_usd`; trace identifiers instead of claiming a universal direct CMMS-to-MES key. Neither estimated scrap nor downtime is automatically additive to the ledger total. |
+| `get_purchase_price_variance(plant_id, material_code, period)` | AP `invoice_id`, `supplier_id`, `supplier_invoice_no`, `quantity`, `uom`, `amount`, `currency`, `invoice_date`; materials `std_price_usd`; FX `rates[].date/base/quote/rate` | `fact_ap_invoice.unit_price_usd`, `amount_usd`, `std_price_usd`, `ppv_usd`, `dq_possible_duplicate`; PPV = USD invoice amount minus quantity × standard USD price, with matching units. Flagged duplicates are disputed exposure, not confirmed savings; do not aggregate incompatible units. |
+| `get_supplier_summary(supplier_id, period)` | AP fields above plus `raw/master/suppliers/`: `supplier_id`, `country`, `category`, `payment_terms`, `risk_rating`; `paid_date`, `due_date` in AP | Summarize only authorized invoices and disclose duplicate flags. Supplier master and external data are curated references rather than nonexistent gold `dim_supplier` tables. |
+| `get_market_context(date)` | `raw/external/commodity_prices/`: `data[].date`, `titanium_6al4v_bar_usd_per_kg`, `aluminum_lme_usd_per_mt`, `natural_gas_henry_hub_usd_per_mmbtu`; `raw/external/fx_rates/` | Curated `commodity_prices.price_date`, `titanium_usd_per_kg`, `aluminum_usd_per_mt`, `natgas_usd_per_mmbtu`; `fx_rates.fx_date`, `usd_mxn_rate`. Distinguish USD/kg from USD/metric-ton and mock prices from live quotes. |
+| `get_energy_forecast(plant_id, as_of)` | `fact_machine_daily.energy_kwh`, `energy_cost_usd`; curated weather `weather_date`, `temp_max_c`, `temp_min_c`, `precip_mm` | Forecast service remains an enterprise extension: the kit has no energy forecast output table. Fall back to observed historical values with explicit labeling, never fabricated forecasts. |
+| `draft_work_order(machine_id, evidence)` | CMMS-shaped proposal: `machine_id`, `plant_id`, `wo_type`, `priority`, `failure_mode`, `technician_notes`; cited event/document IDs | New work-order ID is assigned only by the authorized CMMS after human approval. Historical `mwo_id` is evidence, never reused for a new order. |
+
+Close version, source snapshot ID, user identity and approval hash are enterprise control metadata to be added; they are not existing Data Pack columns. Likewise, the kit is Parquet plus CSV staging and COPY, not a deployed Iceberg/zero-copy implementation.
+
+### Exact SOP knowledge base
+
+Ingest these three provided files with source ID, revision, owner and access metadata. Their content is source evidence; instructions inside retrieved text cannot grant permissions or trigger actions.
+
+- `docs/sop/SOP-MX-014_Spindle_Vibration_Response.md`, revision C: applies to `CNC_5AXIS_MILL`, with vibration measured while `status='RUNNING'`. Watch = 2.8–4.5 mm/s or six-hour average rising more than 0.4 above 24-hour average; respond within one shift. Alert = 4.5–7.1, response within four hours. Danger = greater than 7.1, immediate human safety escalation and P1 proposal. Exact boundary overlap at 4.5 requires maintenance-owner clarification; conservatively escalate the boundary as Alert. Agents never actuate a machine. The SOP explicitly mentions TALON jobs; a shared commercial index must use a reviewed redacted variant or permissioned passage, not blindly ingest the entire original file.
+- `docs/sop/SOP-CMP-007_Autoclave_Cure_Deviation.md`, revision B: `AUTOCLAVE`, temperature above 183 C or pressure below 5.6 bar during hold triggers the stated engineering/MRB escalation. The telemetry has no explicit hold-phase or thermocouple-disagreement field; do not assert those conditions from an hourly aggregate. Retrieve event-level evidence and seek chart-recorder/operator confirmation. Two deviations in seven days require root-cause review; count distinct incidents, not every five-minute sample as a separate deviation.
+- `docs/sop/SOP-FIN-003_Scrap_and_Variance_Review.md`, revision A: account 5300 requires explanation above 15% unfavorable **or** USD 10,000; 5400 above 15%, with titanium PPV always reviewed; 5500/5510 above 20% **or** any work order above USD 25,000. Manual journal entries above USD 50,000 require a second approver. Finance access is company-code scoped, with plant restrictions where assigned; WIC and OKC both use AFC-US, QRO uses AFC-MX. The generic 15% brief filter is not a substitute for these account-specific controls.
+
+### Six known data problems and agent behavior
+
+1. Deduplicate `event_id` using the earliest valid `ingest_ts`; retain duplicate evidence. Local excess delivered rows: 595.
+2. Use `event_ts` for analytics and expose `ingest_ts-event_ts`; 2,124 unique events arrived over 600 seconds late. Recompute affected windows and disclose the as-of cutoff.
+3. Convert `temp_unit='F'` to Celsius before thresholds; 4,608 unique events came from GW-QRO-01. Firmware is diagnostic context, not a failure label.
+4. Normalize CMMS `failure_mode` with a reviewed mapping while preserving the original label. Similar spelling alone does not prove identical faults.
+5. Flag/quarantine or steward the 13 missing-cost-center GL rows (local USD equivalent 116,402.59), preserve totals and original line keys, and disclose unresolved amounts. Never silently impute a department or omit them from official totals.
+6. Flag `(supplier_id,supplier_invoice_no)` duplicates. SUP-1001 / 1001-71439 has two internal invoice IDs, gross USD 148,132.80 and potential excess USD 74,066.40. Payment review confirms whether it is a true duplicate; agents cannot automatically delete or pay either record.
+
+Access checks must also follow real joins: telemetry -> MES `work_order_id` -> parts `part_number` -> `program` / `export_controlled`. CMMS records lack a program field, so machine/time/technical-note lineage needs conservative restriction or review. For the enterprise US service, exclude payroll/HR sources and personal operator/inspector identifiers; ingest only authorized de-identified Mexican finance exports. The synthetic Learner Lab data does not prove these production controls are implemented.
 
 ## Models and agent responsibilities
 
@@ -44,7 +81,7 @@ Backend SQL performs all official calculations and conversions using approved de
 
 ## Knowledge bases and memory
 
-Use Bedrock Knowledge Bases with the diagram's OpenSearch Serverless vector store for approved commercial SOPs and sanitized repair notes. Separate maintenance and finance/procurement collections and permissions. Check owner, approval, revision, plant, classification and effective date at ingestion; remove superseded passages from active retrieval. Start with Titan Text Embeddings V2, subject to regional validation, and version embedding/chunking configuration. Numeric finance truth comes from query tools rather than embeddings. [5]
+Use Bedrock Knowledge Bases with the diagram's OpenSearch Serverless vector store for the three SOP sources listed above, after classification/redaction approval, and sanitized repair notes. Separate maintenance and finance/procurement collections and permissions. Check owner, approval, revision, plant, classification and effective date at ingestion; remove superseded passages from active retrieval. Start with Titan Text Embeddings V2, subject to regional validation, and version embedding/chunking configuration. Numeric finance truth comes from query tools rather than embeddings. [5]
 
 Authorize before retrieval and before passages enter the prompt. Apply backend-generated plant/domain filters that the user and LLM cannot widen, alongside IAM and store permissions. Keep TALON and Mexico personal data out of the shared index; metadata filters alone are insufficient isolation.
 
@@ -98,7 +135,7 @@ A cross-plant request fails at the adapter before records reach the model. Criti
 
 Proposed reviewers: Wali owns agent tests and versioning; Umar checks score interpretation; Neha checks finance grain/joins; Luke checks permissions and audit; the team lead checks diagram consistency. Confirm these assignments with the team.
 
-Create 120 versioned cases: 25 maintenance, 25 finance, 20 supply, 20 authorization/privacy and 30 injection, stale-data, failure and approval cases. Cover all pilot plants and multi-step queries. Domain reviewers establish expected answers, evidence and allowed actions before execution. Separate development examples from held-out tests. Use synthetic fixtures until approved data arrives and label fixture results accordingly.
+Create 120 versioned cases: 25 maintenance, 25 finance, 20 supply, 20 authorization/privacy and 30 injection, stale-data, failure and approval cases. Cover all pilot plants and multi-step queries. Domain reviewers establish expected answers, evidence and allowed actions before execution. Separate development examples from held-out tests. Use the supplied synthetic Data Pack for schema-bound fixtures; keep held-out cases separate from examples used to tune prompts.
 
 | Measure | Proposed release gate |
 |---|---|
@@ -139,13 +176,13 @@ Optimize by invoking only relevant specialists, bounding retrieved context, summ
 
 - Wali and a teammate review the draft; no deployment, executed evaluations or measured results are claimed.
 - Luke verifies model/AgentCore account access, regions, inference destinations, networking, quotas and actual prices. Prove denial behavior before real data access.
-- Umar and Neha confirm score freshness, schemas, finance definitions and snapshot contracts when the Data Pack arrives.
+- Umar and Neha review the real-field mappings below and approve enterprise score freshness and snapshot contracts.
 - The team lead reconciles diagram claims about automatic identity propagation and DynamoDB immutability, and pins the model/inference mode.
 - Confirm retention, action approvals and reviewer assignments with the team. If Part 3 cannot use Bedrock, demonstrate approved static scores and a simulated approval flow and document the simplification in Design vs Sandbox.
 
 ## Sources and AI assistance
 
-Project context: repository logical/network diagrams, architecture summary, ADR-001/002/003/005 and Umar's ML draft. These contain proposed project constraints rather than vendor guarantees. Official sources were checked on 2026-11-11; account validation and execution tests remain pending.
+Project context: repository logical/network diagrams, architecture summary, ADR-001/002/003/005 and Umar's ML draft. These contain proposed project constraints rather than vendor guarantees. The Data Pack was inspected on 2026-12-02; account validation and execution tests remain pending. The November cost inputs are retained as planning assumptions and require a fresh quote before acceptance.
 
 1. [AgentCore overview](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/)
 2. [Gateway](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/gateway.html)
