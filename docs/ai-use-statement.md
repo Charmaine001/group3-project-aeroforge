@@ -5,7 +5,7 @@ Required for each part. For every AI tool used: the tool, what it was used for, 
 ## Part 1: AWS Design
 | Tool | Used for | How verified |
 |---|---|---|
-| ChatGPT (OpenAI) | Drafted five ML use cases and suggested improvements to ADR-002. | Reviewed against project requirements and original ADR-002. Data Pack and technical verification remain pending. |
+| ChatGPT (OpenAI) | Assisted with revising all five ML use cases, Data Pack analysis, feature and label definitions, leakage prevention, MLOps, SOP integration and ADR-002 regional residency controls. | Data counts and schemas checked against the original student Data Pack, starter code, project requirements, team architecture and official vendor documentation. Enterprise deployment and model performance remain untested.|
 
 ## Part 2: Azure Design
 | Tool | Used for | How verified |
