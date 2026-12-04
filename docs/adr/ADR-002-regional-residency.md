@@ -1,58 +1,30 @@
 # ADR-002: Regional Topology and Mexico Data Residency
 
-**Status:** Proposed — Reviewed | **Date:** 2026-10-29 | **Scope:** Part 1 (AWS) regions; residency rules for Part 2 (Azure)
+**Owner:** Umar | **Status:** Proposed | **Revised:** 11-30-2026 
 
-## Context
-The Querétaro (QRO) plant is one of three pilot plants. The project brief says Mexico payroll and HR data stays in-country (consider mx-central-1), and TALON stays in US regions (ADR-003). ADR-001 makes S3 gold Iceberg the single authoritative finance source. This ADR decides what may enter that US lakehouse from Mexico. This ADR is architecture, not legal advice; legal review points are marked **[LEGAL]**.
+**Scope:** Part 1 AWS enterprise design; Part 2 cross-cloud residency
 
-## Requirements and constraints
-- QRO payroll/HR and other personal data stay in Mexico, on AWS and on Azure.
-- QRO general-ledger rollups and operational data must still reach the US gold zone (MXN→USD close, Plant-to-P&L).
-- Streaming sized for 20,000 msg/s; Scenarios A (3 plants) and B (12). Data Pack and DATA_DICTIONARY not provided, so classifications are provisional.
-- Consistent with ADR-001: no third copy; Part 2 reads US gold only.
+## Context and options
 
-## Options considered
-1. **US regions only.** Pros: simpler deployment, centralized operations, and fewer regional dependencies. Cons: breaks the in-country requirement for payroll/HR.
-2. **US primary plus in-country store in mx-central-1.** Pros: meets the requirement; Mexico footprint stays small; US lakehouse unchanged. Cons: second region/account to run; fewer services; no second Mexican region for DR.
-3. **Everything in Mexico.** Pros: strongest residency story. Cons: many Part 1 services unconfirmed there; TALON must still be US; conflicts with ADR-001's US gold and Part 2's cross-cloud design; one Mexican region, no DR pair.
+AeroForge must keep Mexico HR/payroll in-country, restrict TALON technical data to US regions and authorized US persons, and consolidate finance by 07:00 CT without a third persisted Gold copy. US-only hosting violates Mexico residency; Mexico-only hosting violates TALON isolation. A split regional topology preserves both boundaries at the cost of additional governance and infrastructure.
 
-## Decision (binding)
-Option 2 is selected. A dedicated AWS account in Mexico (Central), mx-central-1, stores Mexican-resident payroll, HR, and other restricted personal data. The US AWS environment remains the primary location for the enterprise lakehouse and analytics.
+## Decision
 
-Only approved, non-personal or sufficiently de-identified operational and financial data may be transferred to the US through an allow-listed export gate. Data must be classified, checked for restricted identifiers, and approved before export. Unresolved classifications must block transfer pending review.
+Select `us-east-1` for shared analytics and `us-west-2` for US disaster recovery, aligned with ADR-001/003 and the logical/network diagrams. Keep QRO restricted workforce data in a dedicated `mx-central-1` account with KMS CMK #3; isolate TALON in the US account with CMK #2. The original `master/plants/plants.csv` metadata lists `us-east-2` for WIC/OKC; reconcile this with the selected design rather than silently changing source data.
 
-## Rationale
-| Class | Examples (provisional) | Placement |
-|---|---|---|
-| Stays in Mexico | Payroll, HR records, employee/operator identifiers, timecards, free-text notes naming people, employee-level GL postings | mx-central-1 (AWS); Mexico Central (Azure) |
-| May leave **[LEGAL]** | De-identified GL balances, standard-cost variance totals, plant-level aggregates, machine telemetry with identifiers stripped | US raw zone only after classification, de-identification checks, export approval, and legal review where required |
+| Data class (actual Data Pack fields) | Placement and export rule |
+|---|---|
+| QRO workforce: MES `operator_id`, quality `inspector_id`, CMMS `technician_notes`, GL `description`/`reference` | Retain restricted identifiers/text in Mexico; strip or redact before approved operational exports. No HR/payroll files are supplied. |
+| QRO finance: `company_code=AFC-MX`, `currency=MXN`, `source_system=PAYROLL` | 906 QRO GL lines, including 6 payroll-source lines. Only approved de-identified rollups by period/account/cost center leave Mexico; reconcile and convert MXN to USD in shared Gold. |
+| Commercial telemetry/MES | Classify locally using `plant_id`, `work_order_id` and part/program joins; send approved nonpersonal data to US ingestion. Block unknown classifications. |
+| TALON: `program=TALON` or `export_controlled=Y` | Original MES contains 298 QRO TALON orders. Hold conflicting records for authorized export-control review; do not assume direct US routing makes QRO processing lawful. No shared-agent or cross-cloud access. |
 
-Nothing in the first class reaches gold, Redshift, OneLake or Snowflake in the US, so ADR-001's Part 2 read paths never touch it.
+## Controls, consequences and verification
 
-**AWS services.** The Mexico environment is designed around Amazon S3, AWS KMS, AWS Glue, Amazon Athena, AWS Lake Formation, and a controlled export process. The US environment hosts the primary analytics, ML, and AI workloads. Before implementation, service availability and feature support in mx-central-1 must be checked against current official AWS regional service documentation. Any unavailable services require an approved alternative that preserves data residency.
+- Mexico: opt-in region, three AZs; regional S3, KMS, Glue, Athena, Lake Formation and Lambda endpoints verified. Use least privilege, account-specific SCPs, KMS/bucket policies, local export approval and audit logs. Keep restricted data out of tags and shared logs; deny cross-border replication. Keep backups and recovery in-country; a regional outage remains a residual risk.
+- Part 2 reads approved commercial S3 Gold Iceberg only. Mexico Central is listed for Fabric, Databricks and Snowflake on Azure; feature/tenant metadata residency requires separate validation. No US shortcuts to restricted Mexican storage; disable cross-region inference for restricted workloads. Keep US analytics/ML placement as a design choice, not a claim of Mexican service unavailability.
+- Price regional storage, keys, processing, connectivity and approved egress in Luke's 3-/12-plant estimates. Security/legal owners must approve export classification and test deny/restore controls before deployment.
 
-**Run in US regions:** IoT Core, Redshift Serverless, SageMaker, QuickSight, AgentCore, Macie, GuardDuty, Security Hub and Backup. I found no mx-central-1 entry for these, or the table was unreachable. Mexico runs only S3 + KMS CMK, Glue/Athena, Lake Formation and the export gate (Lambda/Glue).
+**Sources (checked 2026-12-04):** Part 1/2 briefs, original Data Pack dictionary and CSVs, ADR-001/003, team walkthrough/security design; [AWS regions](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html), [S3](https://docs.aws.amazon.com/general/latest/gr/s3.html), [KMS](https://docs.aws.amazon.com/general/latest/gr/kms.html), [Glue](https://docs.aws.amazon.com/general/latest/gr/glue.html), [Athena](https://docs.aws.amazon.com/general/latest/gr/athena.html), [Lake Formation](https://docs.aws.amazon.com/general/latest/gr/lake-formation.html), [Lambda](https://docs.aws.amazon.com/general/latest/gr/lambda-service.html), [Fabric](https://learn.microsoft.com/en-us/fabric/admin/region-availability), [Databricks](https://learn.microsoft.com/en-us/azure/databricks/resources/supported-regions), [Snowflake](https://docs.snowflake.com/en/user-guide/intro-regions), [Fabric metadata](https://learn.microsoft.com/en-us/fabric/admin/service-admin-premium-multi-geo), [Cortex inference](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cross-region-inference).
 
-**Azure (Part 2).** Mexico Central supports all Fabric workloads, Azure Databricks and Snowflake (separate account; one region each). If Part 2 needs Mexican-resident data, it lives only in Mexico Central. No OneLake shortcut from a US capacity to Mexican storage, because the shortcut cache would hold the bytes in the US for up to 28 days.
-
-## Consequences and trade-offs
-This approach supports Mexico data residency while allowing centralized US analytics. However, separate regional environments increase infrastructure costs, operational complexity, monitoring requirements, and disaster-recovery planning. Querétaro telemetry must be checked for personal identifiers before transfer to US IoT Core (Arrow 1), and Arrow 10 must carry only approved financial rollups. Mexico-resident data must remain within approved regional storage and backup boundaries. Cross-border transfers and disaster-recovery arrangements require legal and security review. **[LEGAL: cross-border backup]**.
-
-## Security and cost implications
-- SCP region allow-list: us-east-1, us-west-2, mx-central-1 (opt-in Region; enable explicitly). Bucket policies deny replication out of the Mexico account; CMK stays in mx-central-1.
-- AWS says global services (IAM, Organizations, Direct Connect) may process data globally and metering/label data may leave the Region. Keep personal data out of resource names and tags.
-- Cost: second-region footprint, VPN/Direct Connect to two regions, small rollup egress. Tag by plant; model for Scenarios A and B.
-
-## Dependencies and unresolved questions
-- **[LEGAL]** Basis for the in-country rule (brief versus statute; Mexico's data-protection law was replaced in March 2025). Do rollups, telemetry or pseudonymized data count as personal data?
-- Where workforce identity (IAM Identity Center, Entra) and support metadata reside.
-- Do telemetry or work orders carry operator IDs? Does QRO make TALON parts?
-- Cimarron is out of scope here.
-
-## Facts verified or UNVERIFIED
-**Verified:** mx-central-1 GA, 3 AZs, opt-in; service endpoints listed above; Azure Mexico Central 3 AZs, no paired region, all Fabric workloads, Databricks and Snowflake supported; AWS global-service and metadata statement; new Mexican privacy law in force 21 March 2025 (law-firm sources only).
-**UNVERIFIED:** the US-run services in mx-central-1; Bedrock model and cross-Region inference location; Fabric tenant and Entra data location; whether Snowflake Cortex or Fabric AI features process outside the Region; Azure Event Hubs/SQL availability.
-
-## AI-use disclosure
-Drafted with Claude (Anthropic), 2026-10-29, checking the baseline and service rationale against AWS, Microsoft and Snowflake docs. Team must re-verify UNVERIFIED items. Not legal advice.
-
+**AI use:** Original draft used Claude; ChatGPT assisted revision, CSV checks and vendor-document review. Design only; no deployed controls or legal certification claimed.
