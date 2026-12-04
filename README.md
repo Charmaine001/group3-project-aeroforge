@@ -19,7 +19,7 @@ A three-part project for the fictional company AeroForge Precision Components:
 | Team Lead / Solution Architect | [Charmaine Aggson] | [@Charmaine001] |
 | Data Engineer, Ingestion | [Bradlynn Morton] | [@bradlynnm] |
 | Data Engineer, Processing & Warehouse | [Neha] | [@Nehaofficial05] |
-| Data Scientist / ML | [Name] | [@username] |
+| Data Scientist / ML | [Umar Muzaffar Ahmed] | [@UmarMuzAhmed] |
 | Security, FinOps & AI Agents | [Luke Youngdahl] | [@lyoungdahl] |
 | AI Agents & Ontology | [Name] | [@username] |
 
